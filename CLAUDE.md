@@ -137,8 +137,8 @@ app/                        Expo Router routes — one file = one screen
 
 components/
   Themed.tsx                 Template's Text/View + useThemeColor (kept)
-  useColorScheme.ts(.web.ts) Light/dark detection (web hardcodes "light" —
-                              see Known limitations below)
+  useColorScheme.ts(.web.ts) Light/dark detection (web uses a hydration-safe
+                              useSyncExternalStore wrapper around Appearance)
   ui/                        Design-system components used across screens
     Screen.tsx                 SafeAreaView + themed background — use this,
                                 not SafeAreaView directly, on every screen
@@ -240,10 +240,11 @@ lib/
   range yes, title/description no) — it doesn't encrypt or restrict the
   underlying rows. Fine for a local, single-device demo; would need a real
   backend with per-user access control to mean anything stronger.
-- **Web dark mode is hardcoded to light** in
-  [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
-  this is the Expo template's own workaround for an SSR/hydration flash;
-  native iOS/Android correctly follow the system theme via
+- **Web dark mode uses a hydration-safe `useSyncExternalStore` wrapper**
+  in [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
+  it returns `'light'` for SSR/hydration snapshots and subscribes to the
+  browser's `prefers-color-scheme` via `Appearance` on the client; native
+  iOS/Android follow the system theme directly via
   [components/useColorScheme.ts](./components/useColorScheme.ts).
 - **`app.json`'s `web.output` is `"single"`** (classic client-rendered SPA),
   not `"server"` (the SDK 58 default) or `"static"`. Both alternatives
