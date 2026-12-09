@@ -261,6 +261,7 @@ See [AGENTS.md](./AGENTS.md) for the full list. The ones used most:
 ```bash
 npx expo start              # dev server — scan the QR code with Expo Go
 npx expo start --web        # web preview in a browser
+npm test                    # run Jest unit tests
 npx tsc --noEmit            # typecheck
 npx expo lint               # lint
 npx expo-doctor             # diagnose dependency/config issues
