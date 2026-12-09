@@ -5,11 +5,13 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { Text, useThemeColor } from "@/components/Themed";
 import { Button } from "@/components/ui/Button";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { Screen } from "@/components/ui/Screen";
 import { TextField } from "@/components/ui/TextField";
 import { useAppState } from "@/context/AppStateContext";
 import { passwordRules } from "@/lib/auth/password";
 import { isValidUsername } from "@/lib/auth/validators";
+import { toAppError } from "@/lib/errors";
 import { FontSize, FontWeight, Spacing } from "@/constants/theme";
 
 export default function SignupScreen() {
@@ -23,7 +25,6 @@ export default function SignupScreen() {
   const [submitting, setSubmitting] = useState(false);
   const textMuted = useThemeColor({}, "textMuted");
   const success = useThemeColor({}, "primary");
-  const danger = useThemeColor({}, "danger");
 
   const unmetRules = useMemo(
     () => passwordRules.filter((rule) => !rule.test(password)),
@@ -54,7 +55,7 @@ export default function SignupScreen() {
       await signup(name, username, password);
       router.replace("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't create your account.");
+      setError(toAppError(err, "Couldn't create your account.").message);
     } finally {
       setSubmitting(false);
     }
@@ -122,11 +123,12 @@ export default function SignupScreen() {
           />
         </View>
 
-        {error && <Text style={[styles.formError, { color: danger }]}>{error}</Text>}
+        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
         <Button
           label={submitting ? "Creating account..." : "Create account"}
           onPress={handleSignup}
+          disabled={submitting}
         />
 
         <View style={styles.footer}>
@@ -176,11 +178,6 @@ const styles = StyleSheet.create({
   },
   ruleLabel: {
     fontSize: FontSize.xs,
-  },
-  formError: {
-    fontSize: FontSize.sm,
-    marginBottom: Spacing.md,
-    textAlign: "center",
   },
   footer: {
     flexDirection: "row",

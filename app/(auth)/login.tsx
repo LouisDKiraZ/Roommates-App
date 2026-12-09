@@ -5,9 +5,11 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { Text, useThemeColor } from "@/components/Themed";
 import { Button } from "@/components/ui/Button";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { Screen } from "@/components/ui/Screen";
 import { TextField } from "@/components/ui/TextField";
 import { useAppState } from "@/context/AppStateContext";
+import { toAppError } from "@/lib/errors";
 import { FontSize, FontWeight, Spacing } from "@/constants/theme";
 
 export default function LoginScreen() {
@@ -17,7 +19,6 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const textMuted = useThemeColor({}, "textMuted");
-  const danger = useThemeColor({}, "danger");
 
   async function handleLogin() {
     setError(null);
@@ -30,7 +31,7 @@ export default function LoginScreen() {
       await login(username, password);
       router.replace("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't log you in.");
+      setError(toAppError(err, "Couldn't log you in.").message);
     } finally {
       setSubmitting(false);
     }
@@ -66,9 +67,13 @@ export default function LoginScreen() {
           />
         </View>
 
-        {error && <Text style={[styles.formError, { color: danger }]}>{error}</Text>}
+        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
-        <Button label={submitting ? "Logging in..." : "Log in"} onPress={handleLogin} />
+        <Button
+          label={submitting ? "Logging in..." : "Log in"}
+          onPress={handleLogin}
+          disabled={submitting}
+        />
 
         <View style={styles.footer}>
           <Text style={{ color: textMuted }}>Don&apos;t have an account? </Text>
@@ -104,11 +109,6 @@ const styles = StyleSheet.create({
   },
   form: {
     marginTop: Spacing.md,
-  },
-  formError: {
-    fontSize: FontSize.sm,
-    marginBottom: Spacing.md,
-    textAlign: "center",
   },
   footer: {
     flexDirection: "row",

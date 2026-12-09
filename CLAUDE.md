@@ -144,6 +144,8 @@ components/
                                 not SafeAreaView directly, on every screen
     Avatar.tsx                 Avatar + AvatarStack (overlapping avatars)
     Card.tsx, Chip.tsx, Button.tsx, TextField.tsx, ScreenHeader.tsx, Fab.tsx
+    ErrorBanner.tsx, ErrorState.tsx, LoadingState.tsx, OfflineScreen.tsx
+                               Shared themed error, loading, and offline states
 
 constants/
   Colors.ts                  Light/dark palette (background, card, text, border, primary…)
@@ -168,7 +170,9 @@ lib/
   calendarGrid.ts              Pure month-grid helper for the calendar screen
   calendarRecurrence.ts        Pure date math: does an event occur on date X, is it
                                 active right now, recurrence labels — no DB access
-  errors.ts                    AppError — thrown with a user-facing message
+  errors.ts                    Structured AppError (code, retryable, user-safe message),
+                                toAppError() normalizer, and isConnectivityError()
+  __tests__/                   Jest unit tests for pure logic modules & errors
   db/client.ts                 getDb(): lazily opens the expo-sqlite db + creates the
                                 users/apartments/apartment_members/join_requests/
                                 calendar_events/calendar_connections tables (plus an

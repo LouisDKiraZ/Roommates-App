@@ -19,6 +19,7 @@ export default {
     tabIconDefault: "#B3AFC2",
     tabIconSelected: tintColorLight,
     danger: "#C23B4B",
+    dangerMuted: "#FCECEF",
   },
   dark: {
     text: "#F2F1F7",
@@ -32,5 +33,6 @@ export default {
     tabIconDefault: "#6E6A80",
     tabIconSelected: tintColorDark,
     danger: "#E0566C",
+    dangerMuted: "#3A1F28",
   },
 };
