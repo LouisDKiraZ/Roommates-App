@@ -163,13 +163,15 @@ app/                        Expo Router routes — one file = one screen
 
 components/
   Themed.tsx                 Template's Text/View + useThemeColor (kept)
-  useColorScheme.ts(.web.ts) Light/dark detection (web hardcodes "light" —
-                              see Known limitations below)
+  useColorScheme.ts(.web.ts) Light/dark detection (web uses a hydration-safe
+                              useSyncExternalStore wrapper around Appearance)
   ui/                        Design-system components used across screens
     Screen.tsx                 SafeAreaView + themed background — use this,
                                 not SafeAreaView directly, on every screen
     Avatar.tsx                 Avatar + AvatarStack (overlapping avatars)
     Card.tsx, Chip.tsx, Button.tsx, TextField.tsx, ScreenHeader.tsx, Fab.tsx
+    ErrorBanner.tsx, ErrorState.tsx, LoadingState.tsx, OfflineScreen.tsx
+                               Shared themed error, loading, and offline states
 
 constants/
   Colors.ts                  Light/dark palette (background, card, text, border, primary…)
@@ -192,11 +194,14 @@ lib/
   calendarGrid.ts              Pure month-grid helper for the calendar screen
   calendarRecurrence.ts        Pure date math: does an event occur on date X, is it
                                 active right now, recurrence labels — no DB access
-  errors.ts                    AppError — thrown with a user-facing message
+  errors.ts                    Structured AppError (code, retryable, user-safe message),
+                                toAppError() normalizer, and isConnectivityError()
+  __tests__/                   Jest unit tests for pure logic modules & errors
   api/
     client.ts                   Thin fetch wrapper: base URL from EXPO_PUBLIC_API_URL,
-                                  attaches the stored bearer token, maps non-2xx
-                                  responses to AppError, 401 clears the session
+                                  attaches the stored bearer token, throws a
+                                  status-carrying Error on non-2xx (toAppError turns
+                                  that into the right AppErrorCode), 401 clears the session
   auth/
     password.ts                 Password *strength rules* only now (client-side UX;
                                   hashing itself moved server-side, see server/)
@@ -298,10 +303,11 @@ server/                        Axis 1 backend — see server/README.md. Express 
   render for someone else's events (time range yes, title/description
   no). Making the server itself withhold private fields is called out as
   remaining in Axis 3 of [ToDo.md](./ToDo.md).
-- **Web dark mode is hardcoded to light** in
-  [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
-  this is the Expo template's own workaround for an SSR/hydration flash;
-  native iOS/Android correctly follow the system theme via
+- **Web dark mode uses a hydration-safe `useSyncExternalStore` wrapper**
+  in [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
+  it returns `'light'` for SSR/hydration snapshots and subscribes to the
+  browser's `prefers-color-scheme` via `Appearance` on the client; native
+  iOS/Android follow the system theme directly via
   [components/useColorScheme.ts](./components/useColorScheme.ts).
 - **`app.json`'s `web.output` is `"single"`** (classic client-rendered SPA),
   not `"server"` (the SDK 58 default) or `"static"`. Both alternatives
@@ -331,6 +337,7 @@ list. The ones used most:
 ```bash
 npx expo start              # dev server — scan the QR code with Expo Go
 npx expo start --web        # web preview in a browser
+npm test                    # run Jest unit tests
 npx tsc --noEmit            # typecheck
 npx expo lint               # lint
 npx expo-doctor             # diagnose dependency/config issues

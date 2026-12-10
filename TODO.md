@@ -281,45 +281,65 @@ the Notifications row just shows an alert saying it's not launched yet.
       level; the server returns every field to every apartment member
       regardless. Deliberately deferred — see
       [server/src/routes/calendarEvents.ts](./server/src/routes/calendarEvents.ts).
-- [ ] Dependency audit (`npm audit`) before release, and on a recurring
-      basis afterward — `npm audit` is clean in `server/` as of this
-      writing; hasn't been re-run against the app root since this change.
+- [x] **Initial dependency audit (`npm audit`)**: ran on the app root on
+      branch `Abdullah` with safe non-breaking fixes applied (**0
+      critical, 0 high** remaining; 5 dev/build-only moderate advisories
+      documented and intentionally left untouched to avoid a breaking
+      downgrade off Expo SDK 58); `server/`'s own `npm audit` is
+      separately clean as of this writing (zod was bumped to v4 there
+      specifically to avoid a high-severity advisory in v3).
+- [ ] **Recurring dependency audit in CI**: add an `npm audit` step to
+      GitHub Actions once CI (Axis 1.6) is set up — now two
+      `package.json`s to cover (app root and `server/`).
 
 ---
 
 ## Axis 4 — Mobile app robustness 🟠
 
-- [ ] **Network states**: [lib/api/client.ts](./lib/api/client.ts) now
-      turns a failed fetch, a non-2xx response, and a 401 into an
-      `AppError` with a readable message, and screens already catch
-      `AppError` from their existing local-error handling — but there's
-      still no retry, no per-screen loading-state polish, and no
-      distinction between "offline" and "server returned an error"
-      beyond the message text. Worth a dedicated pass with real loading
-      indicators (probably a shared `ui/` component).
-- [ ] **Minimal offline mode**: cold start now at least resolves (see
-      `app/index.tsx` — `getCurrentUser()` swallows errors and falls back
-      to the logged-out screen instead of hanging) rather than being
-      unhandled, but there's still no "you're offline, retry" screen
-      distinct from "you're logged out" — worth a real pass here.
-- [ ] **Web dark mode** hardcoded to light in
-      [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
-      a workaround for an Expo template SSR/hydration issue; worth
-      revisiting if the web version is actually used in production.
-- [ ] **`app.json` → `web.output: "single"`**: worth re-evaluating once
-      the real backend is in place (currently forced to a classic SPA
-      because the `"server"` default rendered a blank page) — not
-      blocking, just worth retesting after the auth changes.
-- [ ] **Tests**: there is currently no test framework in the project. At
-      minimum, add unit tests for the pure logic already isolated
-      ([lib/calendarRecurrence.ts](./lib/calendarRecurrence.ts),
-      [lib/calendarGrid.ts](./lib/calendarGrid.ts), the future
-      [lib/cleaning.ts](./lib/cleaning.ts) / [lib/expenses.ts](./lib/expenses.ts))
-      — these are pure functions, easy to test without heavy mocking.
-- [ ] **Consistent error handling**: make sure every new network call
-      properly surfaces an `AppError` ([lib/errors.ts](./lib/errors.ts))
-      with a correct user-facing message, the way local errors already
-      do.
+- [x] **Shared error/loading/offline UI & bootstrap recovery**: added
+      themed UI primitives (`ErrorBanner`, `ErrorState`, `LoadingState`,
+      `OfflineScreen` under `components/ui/`) and wired recoverable
+      bootstrap error handling into [app/index.tsx](./app/index.tsx) and
+      [context/AppStateContext.tsx](./context/AppStateContext.tsx) so
+      failures render a clean recoverable state instead of hanging on a
+      blank screen. Now wired to the real server:
+      [lib/api/client.ts](./lib/api/client.ts) throws a status-carrying
+      error on a failed fetch / non-2xx response, `toAppError` maps that
+      to the right code, and `getCurrentUser()`
+      ([lib/repositories/users.ts](./lib/repositories/users.ts))
+      distinguishes "token is just stale" (401/404 → silently log out)
+      from "server is actually unreachable" (anything else →
+      `bootstrapError`, which is what triggers `OfflineScreen`/`ErrorState`
+      on cold start).
+- [ ] **Live per-screen network states**: cold start is covered (above),
+      but individual screen actions (add a chore, post an expense, …)
+      still just show `toAppError(err).message` inline with no retry
+      affordance — worth extending the `ErrorBanner`/retry pattern to
+      those actions now that Axis 1 endpoints are live.
+- [x] **Web dark mode**: updated
+      [components/useColorScheme.web.ts](./components/useColorScheme.web.ts)
+      with a hydration-safe `useSyncExternalStore` wrapper around
+      `Appearance` so web respects `prefers-color-scheme` without SSR
+      hydration mismatches.
+- [ ] **`app.json` → `web.output: "single"`**: Axis 1 is done now, so
+      this is worth actually retesting (`npx expo start --web` with
+      `"server"` or `"static"`) rather than staying deferred — not done
+      as part of this change.
+- [x] **Tests**: configured Jest + `jest-expo` with TypeScript path
+      alias support (`npm test`) and added unit tests for pure logic and
+      error normalization (`lib/__tests__/`: **7 test suites / 59 tests
+      passing** covering `calendarRecurrence`, `calendarGrid`,
+      `cleaning`, `expenses`, `validators`, `isStrongPassword`, and
+      `errors`) — these all cover pure, DB-agnostic logic so they keep
+      passing unchanged after the Axis 1 server move.
+- [x] **Consistent error handling (`AppError`)**: standardized
+      [lib/errors.ts](./lib/errors.ts) with structured `AppError`
+      (`code`, `retryable`, safe user-facing messages), `toAppError()`
+      normalizer, `isConnectivityError()`, unit tests
+      ([lib/__tests__/errors.test.ts](./lib/__tests__/errors.test.ts)),
+      and audited `try/catch` blocks across
+      [context/AppStateContext.tsx](./context/AppStateContext.tsx) and
+      screens.
 
 ---
 

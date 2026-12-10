@@ -22,6 +22,7 @@ import { TextField } from "@/components/ui/TextField";
 import { useAppState } from "@/context/AppStateContext";
 import { Accent, FontSize, FontWeight, Radius, Spacing } from "@/constants/theme";
 import { getMonthGrid, MONTH_LABELS, WEEKDAY_LABELS } from "@/lib/calendarGrid";
+import { toAppError } from "@/lib/errors";
 import {
   eventOccursOnDate,
   eventsOnDate,
@@ -142,7 +143,7 @@ export default function CalendarScreen() {
       await addCalendarEvent({ title, description, startDate: eventDate, startTime, endTime, recurrence });
       setAddEventVisible(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Couldn't add that event.");
+      setFormError(toAppError(err, "Couldn't add that event.").message);
     } finally {
       setSubmitting(false);
     }
@@ -158,7 +159,10 @@ export default function CalendarScreen() {
           try {
             await removeCalendarEvent(eventId);
           } catch (err) {
-            Alert.alert("Couldn't delete that event", err instanceof Error ? err.message : undefined);
+            Alert.alert(
+              "Couldn't delete that event",
+              toAppError(err, "Couldn't delete that event.").message
+            );
           }
         },
       },
@@ -169,7 +173,10 @@ export default function CalendarScreen() {
     try {
       await setCalendarPrivacy(value);
     } catch (err) {
-      Alert.alert("Couldn't update privacy", err instanceof Error ? err.message : undefined);
+      Alert.alert(
+        "Couldn't update privacy",
+        toAppError(err, "Couldn't update privacy.").message
+      );
     }
   }
 
@@ -187,7 +194,7 @@ export default function CalendarScreen() {
       await connectCalendarProvider(connectProvider, accountLabel);
       setConnectProvider(null);
     } catch (err) {
-      setConnectError(err instanceof Error ? err.message : "Couldn't connect that calendar.");
+      setConnectError(toAppError(err, "Couldn't connect that calendar.").message);
     } finally {
       setConnecting(false);
     }
@@ -207,7 +214,10 @@ export default function CalendarScreen() {
             style: "destructive",
             onPress: () =>
               disconnectCalendarProvider(provider).catch((err) =>
-                Alert.alert("Couldn't disconnect", err instanceof Error ? err.message : undefined)
+                Alert.alert(
+                  "Couldn't disconnect",
+                  toAppError(err, "Couldn't disconnect that calendar.").message
+                )
               ),
           },
         ]

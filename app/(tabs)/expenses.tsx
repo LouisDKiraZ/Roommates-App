@@ -18,6 +18,7 @@ import {
   filterExpensesByRoommate,
   simplifyDebts,
 } from "@/lib/expenses";
+import { toAppError } from "@/lib/errors";
 import { Accent, FontSize, FontWeight, Radius, Spacing } from "@/constants/theme";
 import type { ExpenseCategory } from "@/types";
 
@@ -135,7 +136,14 @@ export default function ExpensesScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            await removeExpense(expenseId);
+            try {
+              await removeExpense(expenseId);
+            } catch (err) {
+              Alert.alert(
+                "Couldn't delete expense",
+                toAppError(err, "Couldn't delete that expense.").message
+              );
+            }
           },
         },
       ]
@@ -182,7 +190,7 @@ export default function ExpensesScreen() {
       setExpenseTitle("");
       setExpenseAmount("");
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Couldn't add expense");
+      setFormError(toAppError(err, "Couldn't add expense.").message);
     } finally {
       setSubmitting(false);
     }

@@ -10,6 +10,7 @@ interface ButtonProps {
   variant?: "primary" | "secondary" | "ghost";
   icon?: keyof typeof Ionicons.glyphMap;
   fullWidth?: boolean;
+  disabled?: boolean;
 }
 
 export function Button({
@@ -18,6 +19,7 @@ export function Button({
   variant = "primary",
   icon,
   fullWidth = true,
+  disabled = false,
 }: ButtonProps) {
   const primary = useThemeColor({}, "primary");
   const primaryMuted = useThemeColor({}, "primaryMuted");
@@ -32,9 +34,10 @@ export function Button({
   return (
     <Pressable
       onPress={onPress}
+      disabled={disabled}
       style={({ pressed }) => [
         styles.button,
-        { backgroundColor, opacity: pressed ? 0.85 : 1 },
+        { backgroundColor, opacity: disabled ? 0.55 : pressed ? 0.85 : 1 },
         borderStyle,
         fullWidth ? styles.fullWidth : undefined,
       ]}>
