@@ -11,15 +11,14 @@ can be worked around short-term · 🟡 nice-to-have / can wait for a v2.
 
 ---
 
-## Axis 0 — Understanding the paradigm shift
+## Axis 0 — Understanding the paradigm shift ✅ done
 
-Today, **every phone has its own local SQLite database**
-([lib/db/client.ts](./lib/db/client.ts)). Nothing is shared between
-devices: two roommates on two phones never see the same data. That's why
-the README says testing the invite flow currently means using two
-accounts *on the same device*.
+~~Today, **every phone has its own local SQLite database**~~ — no longer
+true: there's now a real server in [server/](./server) with one shared
+SQLite database, and the app is an HTTP client (see Axis 1 below). This
+section is kept for context on *why* Axis 1 looked the way it did.
 
-Moving to a personal server means:
+Moving to a personal server meant:
 
 - **A single database on the server**, shared by every user and every
   device.
@@ -39,152 +38,159 @@ everything else depends on it).
 
 ---
 
-## Axis 1 — Server backend 🔴
+## Axis 1 — Server backend 🔴 mostly done
 
 *(Natural candidate for one person owning "the server" end to end.)*
 
-### 1.1 Technical choices to settle before starting
+### 1.1 Technical choices — decided
 
-- [ ] API stack: Node.js + Fastify or Express (closest to what you
-      likely already know in JS/TS), or NestJS if you want a more
-      opinionated structure. Decide together before writing code.
-- [ ] Server database: PostgreSQL (recommended, handles multi-device
-      concurrency well) or a single SQLite file on the server (simpler
-      to deploy, fine for personal/small-scale usage). The current
-      schema (see `lib/db/client.ts`) carries over almost as-is either
-      way.
-- [ ] ORM / query builder: Prisma or Drizzle (shared typing possible
-      with the app's TS client).
-- [ ] Protocol: classic REST API (simpler to document/test) or tRPC
-      (shares TS types between app and server, no OpenAPI layer
-      needed). Recommended here: tRPC, since the app and server are
-      already all-TypeScript and could live in the same monorepo.
+- [x] API stack: **Express** (REST, not Fastify/NestJS/tRPC — simplest to
+      document and deploy, no monorepo tooling needed).
+- [x] Server database: **SQLite**, via Node's built-in `node:sqlite`
+      (not Postgres, not better-sqlite3 — the latter needed a native
+      build toolchain this environment didn't have; `node:sqlite` ships
+      inside Node 22.5+ with zero native deps, just the
+      `--experimental-sqlite` flag — already wired into
+      `server/package.json`'s scripts and `server/Dockerfile`'s `CMD`).
+      Lighter than Postgres for a personal homelab box already running
+      several containers; the schema carries over from the old
+      `lib/db/client.ts` almost unchanged.
+- [x] No ORM — hand-written SQL via `db.prepare(...).get/all/run(...)`,
+      same style the old repositories already used.
+- [x] Protocol: **REST**, zod-validated request bodies.
 
-### 1.2 Server-side data model
+### 1.2 Server-side data model — done
 
-Start from the schema in [lib/db/client.ts](./lib/db/client.ts):
-`users`, `apartments`, `apartment_members`, `join_requests`,
-`calendar_events`, `calendar_connections`, **plus the tables still
-missing** for the mock features (see Axis 2): `chores`,
-`chore_completions`, `expenses`, `expense_splits`.
+See [server/src/db.ts](./server/src/db.ts): same tables as the old
+`lib/db/client.ts` (`users`, `apartments`, `apartment_members`,
+`join_requests`, `calendar_events`, `calendar_connections`, `chores`,
+`expenses`, `expense_splits`), now with `updated_at` columns on
+`users`/`apartments`/`chores`. Foreign keys and uniqueness constraints
+(`invite_code`, `username`) carried over as-is.
 
-- [ ] Write the migrations (Prisma Migrate / Drizzle Kit / raw SQL).
-- [ ] Revisit foreign keys and uniqueness constraints (e.g. unique
-      `invite_code`, unique `username`, one apartment per user).
-- [ ] Add useful audit columns (`updated_at`) missing today.
+- [ ] `chore_completions` history table (real done/undone history
+      instead of just a `done` boolean) — still not done, same gap the
+      local version had.
 
-### 1.3 Endpoints to expose (one group per current repository)
+### 1.3 Endpoints — done (except push tokens)
 
-- [ ] **Auth**: `POST /auth/signup`, `POST /auth/login`,
-      `POST /auth/logout`, `GET /auth/me` — replaces
-      [lib/repositories/users.ts](./lib/repositories/users.ts) +
-      [lib/auth/session.ts](./lib/auth/session.ts).
-- [ ] **Apartments**: create, join-by-code (creates a `join_request`),
-      list pending requests, accept/decline — replaces
-      [lib/repositories/apartments.ts](./lib/repositories/apartments.ts)
-      and [lib/repositories/joinRequests.ts](./lib/repositories/joinRequests.ts).
-- [ ] **Calendar**: CRUD events, toggle privacy, "who's home right
-      now" — replaces
-      [lib/repositories/calendarEvents.ts](./lib/repositories/calendarEvents.ts).
-      ⚠️ this is where real privacy enforcement has to happen server-side
-      (see Axis 3.4), not just at the screen level.
-- [ ] **Calendar connections**: replaces
-      [lib/repositories/calendarConnections.ts](./lib/repositories/calendarConnections.ts) —
-      but see Axis 2.3, this time with real OAuth providers.
-- [ ] **Chores** (new, see Axis 2.1): CRUD tasks, rotation, mark
-      done/not done.
-- [ ] **Expenses** (new, see Axis 2.2): CRUD expenses, balance
-      calculation, debt simplification.
-- [ ] **Push tokens** (new, see Axis 2.4): register/remove a device's
-      Expo Push token.
+All implemented in [server/src/routes/](./server/src/routes) with
+`requireAuth` + per-apartment membership checks
+(`requireMembership` in [server/src/shared.ts](./server/src/shared.ts)):
+auth (signup/login/me), apartments (create/mine/by-code/join-requests),
+join-requests (create/mine/cancel/respond), calendar-events (CRUD),
+calendar-connections (list/connect/disconnect — still simulated, see
+Axis 2.3), chores (CRUD/done/reassign), expenses (CRUD).
 
-### 1.4 HTTP client on the app side
+- [ ] **Push tokens** (register/remove an Expo Push token) — not built;
+      genuinely depends on Axis 2.4 (push notifications) existing first,
+      so there's nothing useful to do with a stored token yet.
+- [ ] `POST /auth/logout` wasn't added as an endpoint — JWTs are
+      stateless here (see Axis 3 note below), so "logout" is just the
+      app deleting its locally-stored token; there's nothing for the
+      server to do.
 
-- [ ] Build a small API client (`lib/api/client.ts`) that centralizes
-      the base URL, attaches the auth token to every request, and
-      handles common errors (401 → log out, 5xx → generic message).
-- [ ] Rewrite each file in `lib/repositories/*.ts` to call this client
-      instead of `getDb()`. The function signatures (what
-      `AppStateContext` calls) can stay the same — only the inside
-      changes, not the internal API. That limits the blast radius on
-      screens.
-- [ ] Handle initial load (there's already a spinner in `app/index.tsx`,
-      but it was waiting on AsyncStorage — now it has to wait on a
-      network call, with failure/offline handling).
-- [ ] Make the API URL configurable per environment (local dev, prod)
-      via `app.config.ts` + Expo env vars (`EXPO_PUBLIC_API_URL`).
+### 1.4 HTTP client on the app side — done
 
-### 1.5 Deploying on the personal server
+- [x] [lib/api/client.ts](./lib/api/client.ts): base URL from
+      `EXPO_PUBLIC_API_URL`, attaches the stored bearer token, 401 clears
+      the session, non-2xx throws `AppError` with the server's message.
+- [x] Every `lib/repositories/*.ts` file rewritten to call it instead of
+      `getDb()` — same exported function names/signatures, so
+      `AppStateContext` barely changed (it now calls `getCurrentUser()`
+      on cold start instead of looking up a local id by a stored userId,
+      since the session holds a JWT now, not a plain id).
+- [x] `app/index.tsx`'s existing spinner now also resolves (and falls
+      back to the logged-out redirect) if the server is unreachable on
+      cold start, instead of hanging.
+- [x] API URL is configurable via `EXPO_PUBLIC_API_URL` (root
+      `.env`/`.env.example`) — no `app.config.ts` conversion needed,
+      Expo exposes `EXPO_PUBLIC_*` vars to app code automatically.
 
-- [ ] Containerize the API (Dockerfile) + `docker-compose.yml` with the
-      API service plus the DB service (Postgres) if that's the choice.
-- [ ] Reverse proxy (Caddy or nginx) in front of the API for HTTPS —
-      Caddy is recommended if you want automatic Let's Encrypt
-      certificates without manual config.
-- [ ] A domain / subdomain pointing to the server
-      (e.g. `api.roomly.yourdomain.com`).
-- [ ] Secrets management (server-side `.env`, never committed — JWT
-      signing key, DB credentials, future OAuth keys from Axis 2.3).
-- [ ] A process manager so the API restarts on its own after a crash or
-      a server reboot (pm2, or a systemd service if you're on Docker
-      directly with `restart: always`).
-- [ ] Regular database backups (cron + `pg_dump`, or a simple file copy
-      if you stay on SQLite).
-- [ ] Centralized logs with rotation (otherwise the disk fills up).
-- [ ] (Optional but recommended) basic monitoring — an uptime check,
-      an alert if the API stops responding.
+### 1.5 Deploying on the personal server — code ready, deploy step is yours
 
-### 1.6 CI/CD
+- [x] `server/Dockerfile` (multi-stage, `node:22-alpine`) +
+      `server/docker-compose.yml` (no host port, joins the external
+      `proxy` network, bind-mounts `./data` for the SQLite file) — drops
+      into the exact recipe in `DEPLOYMENT.md` (one folder under
+      `~/docker/projets/<name>/`, routed by NPM, no router changes
+      needed).
+- [x] Secrets: `server/.env` (gitignored) holds `JWT_SECRET`; never
+      committed, `server/.env.example` documents the shape.
+- [x] `restart: unless-stopped` in the compose file covers "restarts
+      after a crash/reboot" — no separate process manager needed inside
+      the container.
+- [ ] **Actually getting it onto the homelab box** (clone/stream the
+      `server/` folder, `docker compose up --build -d`, add the NPM Proxy
+      Host entry) is a step only you can do — it needs SSH access to
+      `louis-drnn.duckdns.org` that isn't available from here. Exact
+      commands are in [server/README.md](./server/README.md). Per
+      `homelab-guide.md`'s 13 Nov audit, double-check the laptop is
+      actually powered on and plugged into Ethernet first — nothing
+      answered externally as of that check.
+- [ ] Database backups (`~/backup.sh` already covers `~/docker/` broadly
+      per `homelab-guide.md` §10 — just confirm `roomly-api`'s `data/`
+      folder is under `~/docker/projets/`, which it will be if deployed
+      per `server/README.md`, so no extra script needed).
+- [ ] Reverse proxy / HTTPS / domain: not a separate step — this is the
+      existing NPM + DuckDNS setup, just one more Proxy Host entry (see
+      `server/README.md` step 5).
 
-- [ ] Pipeline (GitHub Actions): lint + `tsc --noEmit` on every PR.
+### 1.6 CI/CD — not done
+
+- [ ] Pipeline (GitHub Actions): lint + `tsc --noEmit` on every PR (now
+      two projects to check — app root and `server/`).
 - [ ] API deployment pipeline: build → push to the server (SSH + docker
       compose pull/up, or a personal Docker registry) on merge to
-      `master`.
+      `master`. Still manual for now — see `server/README.md`.
 
 ---
 
 ## Axis 2 — Finish the incomplete features 🔴/🟠
 
-### 2.1 Cleaning (chores) — 🔴 currently 100% mock
+### 2.1 Cleaning (chores) — 🟠 server-backed now, a few behaviors still open
 
-- [ ] Create the server tables `chores` and `chore_completions` (see
-      Axis 1.2) and the matching endpoints.
-- [ ] Replace the logic in [lib/cleaning.ts](./lib/cleaning.ts) (which
-      currently rotates in-memory data pulled from
-      [mocks/data.ts](./mocks/data.ts)) with calls to the new
-      repository — the pure rotation/assignment logic can stay on the
-      client if it doesn't need the server to compute, but the source
-      of truth (who did what, when) must come from the server.
-- [ ] Add methods to `AppStateContext` (`addChore`, `completeChore`,
-      `deleteChore`...) following the pattern already used for the
-      calendar.
-- [ ] Remove the `Alert.alert("...", "Not implemented yet.")` calls on
-      [app/(tabs)/cleaning.tsx](./app/(tabs)/cleaning.tsx) and the
-      matching FAB in [components/ui/Fab.tsx](./components/ui/Fab.tsx).
-- [ ] Decide on the final rotation rules (currently baked into the
-      mocks): who gets assigned what, how it rotates on due date.
+Done: chores persist server-side in the `chores` table
+([server/src/routes/chores.ts](./server/src/routes/chores.ts)), with
+add/toggle-done/rotate/delete wired through `AppStateContext` →
+[lib/repositories/chores.ts](./lib/repositories/chores.ts) → the API.
+Server-side authorization (only apartment members can touch a given
+apartment's chores) is in via `requireMembership`
+([server/src/shared.ts](./server/src/shared.ts)). `lib/cleaning.ts` stays
+pure client-side assignment/filter logic on top of that.
 
-### 2.2 Expenses (shared spending) — 🔴 currently 100% mock
+- [ ] `chore_completions` history table instead of just a `done` boolean
+      — still not built (see Axis 1.2).
+- [ ] Decide on the final rotation rules: who gets assigned what, how
+      it rotates on due date (today rotation is manual, via the repeat
+      icon in the header — there's no automatic "rotate when overdue").
 
-- [ ] Create the server tables `expenses` and `expense_splits`.
-- [ ] Replace [lib/expenses.ts](./lib/expenses.ts) (balance calculation
-      and debt simplification, currently run on mock data) with server
-      calls for persistence; the debt-simplification calculation itself
-      can stay a pure client-side computation from the fetched data, or
-      move server-side if you want a single source of truth for the
-      math — decide as a team.
-- [ ] Add `AppStateContext` methods (`addExpense`, `deleteExpense`,
-      `settleUp`...).
-- [ ] Remove the `Alert.alert(...)` calls on
-      [app/(tabs)/expenses.tsx](./app/(tabs)/expenses.tsx).
+### 2.2 Expenses (shared spending) — 🟠 server-backed now, a few behaviors still open
+
+Done: expenses and their splits persist server-side in the `expenses` +
+`expense_splits` tables
+([server/src/routes/expenses.ts](./server/src/routes/expenses.ts)), with
+add/delete wired through `AppStateContext` →
+[lib/repositories/expenses.ts](./lib/repositories/expenses.ts) → the API.
+`lib/expenses.ts` stays pure client-side balance calculation, debt
+simplification, and filtering on top of the fetched data (kept
+client-side rather than moved server-side — it's pure and cheap to
+recompute, and keeping it client-side meant zero screen changes). Server-
+side authorization is in via the same `requireMembership` check as
+chores.
+
+- [ ] Add a real "settle up" action (today marking a split settled isn't
+      exposed in the UI — splits are created pre-settled only for the
+      payer's own share).
 - [ ] Define what happens when a roommate is removed / changes
-      apartment while expenses are already split with them (a case the
-      current mock doesn't cover).
+      apartment while expenses are already split with them (not handled
+      today, local or server).
 
 ### 2.3 Real calendar connections (Google/Apple/Outlook/Samsung) — 🟠
 
-Currently fully simulated in
-[lib/repositories/calendarConnections.ts](./lib/repositories/calendarConnections.ts):
+Currently fully simulated server-side in
+[server/src/routes/calendarConnections.ts](./server/src/routes/calendarConnections.ts)
+(moved there from the old on-device repository, same simulated behavior):
 no real account is ever contacted. Making this real means **each
 provider is its own project**:
 
@@ -236,55 +242,66 @@ the Notifications row just shows an alert saying it's not launched yet.
 
 ## Axis 3 — Security 🔴
 
-- [ ] **Password hashing**: replace the salted, iterated SHA-256 in
-      [lib/auth/password.ts](./lib/auth/password.ts) (chosen only
-      because there was no backend to run bcrypt on) with **bcrypt or
-      argon2 on the server**. Plaintext passwords should never travel or
-      be stored anywhere except as that server-side hash.
-- [ ] **Sessions / tokens**: replace the plain `userId` stored in
-      AsyncStorage ([lib/auth/session.ts](./lib/auth/session.ts)) with a
-      real signed token (JWT or an opaque session) issued by the server
-      on login, with expiry + refresh. Store the token on the app side
-      with `expo-secure-store` (not raw AsyncStorage — it's a secret
-      now, not just an id).
-- [ ] **API input validation**: validate every payload received
-      server-side (zod or equivalent) — don't rely on the client-side
-      validation that already exists
-      ([lib/auth/validators.ts](./lib/auth/validators.ts)), which is
-      still useful for UX but not for security.
+- [x] **Password hashing**: the local SHA-256 scheme is gone — passwords
+      are bcrypt-hashed server-side
+      ([server/src/auth/password.ts](./server/src/auth/password.ts)).
+      Plaintext never travels anywhere except the signup/login request
+      body itself (over HTTPS once deployed, see Axis 1.5).
+- [x] **Sessions / tokens**: the app stores a real server-issued JWT
+      ([server/src/auth/jwt.ts](./server/src/auth/jwt.ts), 30-day expiry)
+      via `expo-secure-store`
+      ([lib/auth/session.ts](./lib/auth/session.ts)), not a plain userId
+      in AsyncStorage.
+      - [ ] No refresh-token flow and no server-side revocation/blacklist
+            — a stolen token stays valid until it expires on its own, and
+            "logout" is purely local. Fine for a personal app, worth
+            revisiting for anything handling more sensitive data.
+- [x] **API input validation**: every endpoint validates its body with
+      zod server-side ([server/src/routes/](./server/src/routes)) — the
+      client-side checks in
+      [lib/auth/validators.ts](./lib/auth/validators.ts) and
+      [lib/auth/password.ts](./lib/auth/password.ts) are UX-only now, not
+      the security boundary.
 - [ ] **Rate limiting** on `/auth/login` and `/auth/signup` (brute-force
-      / account-enumeration protection).
-- [ ] **HTTPS everywhere** (see Axis 1.5) — no API call in the clear
-      once in production.
-- [ ] **CORS** configured strictly on the API (if a web version ends up
-      publicly exposed).
-- [ ] **Server-side authorization**: consistently check server-side that
-      a user can only act on **their own** apartment's data (e.g. it
-      should be impossible to call the calendar API for another
-      apartment just by changing an id in the request). None of this
-      exists today since everything is local to the device.
-- [ ] **Real calendar privacy** (also see Axis 2): today
-      `calendarPrivate` is just a display convention at the screen level
-      — every row lives in the same database, so in theory anyone can
-      read anything. Server-side, the endpoint itself must never return
-      a private event's title/description to anyone but its owner — it
-      shouldn't rely on the screen to hide it.
+      / account-enumeration protection) — not built.
+- [ ] **HTTPS everywhere** (see Axis 1.5) — depends on the NPM Proxy Host
+      + Let's Encrypt step you still need to do on the server.
+- [ ] **CORS** configured strictly on the API — currently wide open
+      (`cors()` with no options in
+      [server/src/app.ts](./server/src/app.ts)); fine while only this app
+      calls it, worth restricting to the app's own origin before anything
+      else is exposed publicly.
+- [x] **Server-side authorization**: every apartment-scoped route checks
+      the authenticated user is actually a member (`requireMembership` in
+      [server/src/shared.ts](./server/src/shared.ts)) and join-request
+      responses check `owner_id` — verified by hand (two real accounts,
+      one stranger account correctly got a 403).
+- [ ] **Real calendar privacy** (also see Axis 2): still not done —
+      `calendarPrivate` is still only a display convention at the screen
+      level; the server returns every field to every apartment member
+      regardless. Deliberately deferred — see
+      [server/src/routes/calendarEvents.ts](./server/src/routes/calendarEvents.ts).
 - [ ] Dependency audit (`npm audit`) before release, and on a recurring
-      basis afterward.
+      basis afterward — `npm audit` is clean in `server/` as of this
+      writing; hasn't been re-run against the app root since this change.
 
 ---
 
 ## Axis 4 — Mobile app robustness 🟠
 
-- [ ] **Network states**: explicitly handle dropped connections,
-      4xx/5xx errors, timeouts on every screen that calls the API
-      (none of these cases exist today since everything is local and
-      synchronous). Plan for loading indicators and consistent error
-      messages (probably a shared `ui/` component rather than
-      duplicated per-screen code).
-- [ ] **Minimal offline mode**: decide what happens if the personal
-      server is unreachable (maintenance, outage) — at minimum, a clear
-      error screen rather than a crash or a blank screen.
+- [ ] **Network states**: [lib/api/client.ts](./lib/api/client.ts) now
+      turns a failed fetch, a non-2xx response, and a 401 into an
+      `AppError` with a readable message, and screens already catch
+      `AppError` from their existing local-error handling — but there's
+      still no retry, no per-screen loading-state polish, and no
+      distinction between "offline" and "server returned an error"
+      beyond the message text. Worth a dedicated pass with real loading
+      indicators (probably a shared `ui/` component).
+- [ ] **Minimal offline mode**: cold start now at least resolves (see
+      `app/index.tsx` — `getCurrentUser()` swallows errors and falls back
+      to the logged-out screen instead of hanging) rather than being
+      unhandled, but there's still no "you're offline, retry" screen
+      distinct from "you're logged out" — worth a real pass here.
 - [ ] **Web dark mode** hardcoded to light in
       [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
       a workaround for an Expo template SSR/hydration issue; worth

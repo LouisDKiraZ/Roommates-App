@@ -1,6 +1,6 @@
-// Domain types for the Roomly app.
-// These model the 5 core features. No persistence/backend is wired up yet —
-// see /mocks for sample data that satisfies these shapes.
+// Domain types for the Roomly app. These model the 5 core features; every
+// one of them is now backed by the on-device SQLite database (see
+// lib/repositories/*) rather than mock data.
 
 export interface Roommate {
   id: string;
@@ -8,9 +8,6 @@ export interface Roommate {
   avatarColor: string;
   initials: string;
   isYou?: boolean;
-  // Real apartment members (see lib/repositories/apartments.ts) carry this;
-  // the mock roommates used by the still-mock cleaning/expenses screens
-  // don't bother setting it, hence optional.
   calendarPrivate?: boolean;
 }
 
@@ -92,14 +89,6 @@ export interface CalendarConnection {
   provider: CalendarProvider;
   accountLabel: string;
   connectedAt: string;
-}
-
-export interface CurrentUser {
-  id: string;
-  name: string;
-  email: string;
-  initials: string;
-  avatarColor: string;
 }
 
 // Real, locally-persisted account (see lib/repositories, lib/db) — used by
