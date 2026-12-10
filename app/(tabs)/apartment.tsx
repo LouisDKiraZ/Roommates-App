@@ -13,6 +13,7 @@ import { Screen } from "@/components/ui/Screen";
 import { ScreenHeader } from "@/components/ui/ScreenHeader";
 import { useAppState } from "@/context/AppStateContext";
 import { useWallpaper, VIBRANT_PRESETS, DARK_PRESETS } from "@/context/WallpaperContext";
+import { toAppError } from "@/lib/errors";
 import { Accent, FontSize, FontWeight, Radius, Spacing } from "@/constants/theme";
 import type { IncomingJoinRequest } from "@/types";
 
@@ -55,8 +56,12 @@ export default function ApartmentScreen() {
   }
 
   async function handleLogout() {
-    await logout();
-    router.replace("/(auth)/welcome");
+    try {
+      await logout();
+      router.replace("/(auth)/welcome");
+    } catch (err) {
+      Alert.alert("Couldn't log out", toAppError(err, "Couldn't log you out.").message);
+    }
   }
 
   async function handleRespond(request: IncomingJoinRequest, accept: boolean) {
@@ -64,7 +69,10 @@ export default function ApartmentScreen() {
     try {
       await respondToJoinRequest(request.id, accept);
     } catch (err) {
-      Alert.alert("Couldn't update that request", err instanceof Error ? err.message : undefined);
+      Alert.alert(
+        "Couldn't update that request",
+        toAppError(err, "Couldn't update that request.").message
+      );
     } finally {
       setRespondingId(null);
     }

@@ -236,6 +236,8 @@ the Notifications row just shows an alert saying it's not launched yet.
 
 ## Axis 3 — Security 🔴
 
+*(Client-side `expo-secure-store` refresh wiring and server-side security items below are deferred until Axis 1 (Backend API) is defined.)*
+
 - [ ] **Password hashing**: replace the salted, iterated SHA-256 in
       [lib/auth/password.ts](./lib/auth/password.ts) (chosen only
       because there was no backend to run bcrypt on) with **bcrypt or
@@ -269,40 +271,51 @@ the Notifications row just shows an alert saying it's not launched yet.
       read anything. Server-side, the endpoint itself must never return
       a private event's title/description to anyone but its owner — it
       shouldn't rely on the screen to hide it.
-- [ ] Dependency audit (`npm audit`) before release, and on a recurring
-      basis afterward.
+- [x] **Initial dependency audit (`npm audit`)**: ran `npm audit` and
+      applied safe non-breaking fixes on branch `Abdullah` (**0 critical,
+      0 high** remaining; 5 dev/build-only moderate advisories documented
+      and intentionally left untouched to avoid a breaking downgrade off
+      Expo SDK 58).
+- [ ] **Recurring dependency audit in CI**: add an `npm audit` step to
+      GitHub Actions once CI (Axis 1.6) is set up.
 
 ---
 
 ## Axis 4 — Mobile app robustness 🟠
 
-- [ ] **Network states**: explicitly handle dropped connections,
-      4xx/5xx errors, timeouts on every screen that calls the API
-      (none of these cases exist today since everything is local and
-      synchronous). Plan for loading indicators and consistent error
-      messages (probably a shared `ui/` component rather than
-      duplicated per-screen code).
-- [ ] **Minimal offline mode**: decide what happens if the personal
-      server is unreachable (maintenance, outage) — at minimum, a clear
-      error screen rather than a crash or a blank screen.
-- [ ] **Web dark mode** hardcoded to light in
-      [components/useColorScheme.web.ts](./components/useColorScheme.web.ts) —
-      a workaround for an Expo template SSR/hydration issue; worth
-      revisiting if the web version is actually used in production.
-- [ ] **`app.json` → `web.output: "single"`**: worth re-evaluating once
-      the real backend is in place (currently forced to a classic SPA
-      because the `"server"` default rendered a blank page) — not
-      blocking, just worth retesting after the auth changes.
-- [ ] **Tests**: there is currently no test framework in the project. At
-      minimum, add unit tests for the pure logic already isolated
-      ([lib/calendarRecurrence.ts](./lib/calendarRecurrence.ts),
-      [lib/calendarGrid.ts](./lib/calendarGrid.ts), the future
-      [lib/cleaning.ts](./lib/cleaning.ts) / [lib/expenses.ts](./lib/expenses.ts))
-      — these are pure functions, easy to test without heavy mocking.
-- [ ] **Consistent error handling**: make sure every new network call
-      properly surfaces an `AppError` ([lib/errors.ts](./lib/errors.ts))
-      with a correct user-facing message, the way local errors already
-      do.
+- [x] **Shared error/loading/offline UI & bootstrap recovery**: added
+      themed UI primitives (`ErrorBanner`, `ErrorState`, `LoadingState`,
+      `OfflineScreen` under `components/ui/`) and wired recoverable
+      bootstrap error handling into [app/index.tsx](./app/index.tsx) and
+      [context/AppStateContext.tsx](./context/AppStateContext.tsx) so
+      failures render a clean recoverable state instead of hanging on a
+      blank screen.
+- [ ] **Live API network states**: wire dropped connections, 4xx/5xx
+      errors, timeouts, and per-screen retry states into every
+      API-backed screen once Axis 1 endpoints are live.
+- [x] **Web dark mode**: updated
+      [components/useColorScheme.web.ts](./components/useColorScheme.web.ts)
+      with a hydration-safe `useSyncExternalStore` wrapper around
+      `Appearance` so web respects `prefers-color-scheme` without SSR
+      hydration mismatches.
+- [ ] **`app.json` → `web.output: "single"`**: deferred until Axis 1 —
+      worth re-evaluating once the real backend is in place (currently
+      forced to a classic SPA because the `"server"` default rendered a
+      blank page).
+- [x] **Tests**: configured Jest + `jest-expo` with TypeScript path
+      alias support (`npm test`) and added unit tests for pure logic and
+      error normalization (`lib/__tests__/`: **7 test suites / 59 tests
+      passing** covering `calendarRecurrence`, `calendarGrid`,
+      `cleaning`, `expenses`, `validators`, `isStrongPassword`, and
+      `errors`).
+- [x] **Consistent error handling (`AppError`)**: standardized
+      [lib/errors.ts](./lib/errors.ts) with structured `AppError`
+      (`code`, `retryable`, safe user-facing messages), `toAppError()`
+      normalizer, `isConnectivityError()`, unit tests
+      ([lib/__tests__/errors.test.ts](./lib/__tests__/errors.test.ts)),
+      and audited `try/catch` blocks across
+      [context/AppStateContext.tsx](./context/AppStateContext.tsx) and
+      screens.
 
 ---
 

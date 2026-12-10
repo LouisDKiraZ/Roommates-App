@@ -27,6 +27,7 @@ import {
   assignTasksToRoommates,
   filterTasksByRoommate,
 } from "@/lib/cleaning";
+import { toAppError } from "@/lib/errors";
 import { Accent, FontSize, FontWeight, Radius, Spacing } from "@/constants/theme";
 import type { TaskFrequency } from "@/types";
 
@@ -148,15 +149,23 @@ export default function CleaningScreen() {
       );
       return;
     }
-    await rotateCleaningTasks();
-    Alert.alert(
-      "Chores rotated!",
-      "Chore assignments have advanced to the next roommate in the rotation sequence."
-    );
+    try {
+      await rotateCleaningTasks();
+      Alert.alert(
+        "Chores rotated!",
+        "Chore assignments have advanced to the next roommate in the rotation sequence."
+      );
+    } catch (err) {
+      Alert.alert("Couldn't rotate chores", toAppError(err, "Couldn't rotate chores.").message);
+    }
   }
 
-  function handleToggleDone(taskId: string) {
-    toggleCleaningTask(taskId);
+  async function handleToggleDone(taskId: string) {
+    try {
+      await toggleCleaningTask(taskId);
+    } catch (err) {
+      Alert.alert("Couldn't update chore", toAppError(err, "Couldn't update that chore.").message);
+    }
   }
 
   function handleDeleteTask(taskId: string, title: string) {
@@ -169,7 +178,14 @@ export default function CleaningScreen() {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            await removeCleaningTask(taskId);
+            try {
+              await removeCleaningTask(taskId);
+            } catch (err) {
+              Alert.alert(
+                "Couldn't delete chore",
+                toAppError(err, "Couldn't delete that chore.").message
+              );
+            }
           },
         },
       ]
@@ -211,7 +227,7 @@ export default function CleaningScreen() {
       setAddModalVisible(false);
       setTaskName("");
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "Couldn't add chore");
+      setFormError(toAppError(err, "Couldn't add chore.").message);
     } finally {
       setSubmitting(false);
     }

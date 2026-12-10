@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { Image, Pressable, StyleSheet, View } from "react-native";
+import { Alert, Image, Pressable, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
 import { Text, useThemeColor } from "@/components/Themed";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { Screen } from "@/components/ui/Screen";
 import { TextField } from "@/components/ui/TextField";
 import { useAppState } from "@/context/AppStateContext";
+import { toAppError } from "@/lib/errors";
 import { FontSize, FontWeight, Spacing } from "@/constants/theme";
 
 type Mode = "choose" | "create" | "join";
@@ -23,7 +25,6 @@ export default function ApartmentOnboardingScreen() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const textMuted = useThemeColor({}, "textMuted");
-  const danger = useThemeColor({}, "danger");
 
   async function handleCreate() {
     setError(null);
@@ -32,7 +33,7 @@ export default function ApartmentOnboardingScreen() {
       await createApartment(name, address);
       router.replace("/");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't create the apartment.");
+      setError(toAppError(err, "Couldn't create the apartment.").message);
     } finally {
       setSubmitting(false);
     }
@@ -46,24 +47,31 @@ export default function ApartmentOnboardingScreen() {
       setCode("");
       setMode("choose");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't send that request.");
+      setError(toAppError(err, "Couldn't send that request.").message);
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleCancelRequest() {
+    setError(null);
     setSubmitting(true);
     try {
       await cancelMyJoinRequest();
+    } catch (err) {
+      setError(toAppError(err, "Couldn't cancel your request.").message);
     } finally {
       setSubmitting(false);
     }
   }
 
   async function handleLogout() {
-    await logout();
-    router.replace("/(auth)/welcome");
+    try {
+      await logout();
+      router.replace("/(auth)/welcome");
+    } catch (err) {
+      Alert.alert("Couldn't log out", toAppError(err, "Couldn't log you out.").message);
+    }
   }
 
   return (
@@ -93,6 +101,8 @@ export default function ApartmentOnboardingScreen() {
             <Text style={[styles.subtitle, { color: textMuted }]}>
               Create a new apartment, or request to join one with an invite code.
             </Text>
+
+            {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
             {myJoinRequest ? (
               <Card style={styles.pendingCard}>
@@ -155,10 +165,11 @@ export default function ApartmentOnboardingScreen() {
                 onChangeText={setAddress}
               />
             </View>
-            {error && <Text style={[styles.formError, { color: danger }]}>{error}</Text>}
+            {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
             <Button
               label={submitting ? "Creating..." : "Create apartment"}
               onPress={handleCreate}
+              disabled={submitting}
             />
           </>
         )}
@@ -179,10 +190,11 @@ export default function ApartmentOnboardingScreen() {
                 onChangeText={setCode}
               />
             </View>
-            {error && <Text style={[styles.formError, { color: danger }]}>{error}</Text>}
+            {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
             <Button
               label={submitting ? "Sending request..." : "Request to join"}
               onPress={handleJoin}
+              disabled={submitting}
             />
           </>
         )}
@@ -262,11 +274,6 @@ const styles = StyleSheet.create({
   },
   form: {
     marginTop: Spacing.md,
-  },
-  formError: {
-    fontSize: FontSize.sm,
-    marginBottom: Spacing.md,
-    textAlign: "center",
   },
   optionCard: {
     flexDirection: "row",

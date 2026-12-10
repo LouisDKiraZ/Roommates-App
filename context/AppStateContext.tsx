@@ -9,7 +9,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-import { AppError } from "@/lib/errors";
+import { AppError, toAppError } from "@/lib/errors";
 import { clearSession, getSession, setSession } from "@/lib/auth/session";
 import { createApartment as createApartmentRepo, getApartmentForUser } from "@/lib/repositories/apartments";
 import {
@@ -53,6 +53,8 @@ import type {
 
 interface AppState {
   isLoading: boolean;
+  bootstrapError: AppError | null;
+  retryBootstrap: () => Promise<void>;
   currentUser: AuthUser | null;
   apartment: Apartment | null;
   myJoinRequest: MyJoinRequest | null;
@@ -112,6 +114,7 @@ const AppStateContext = createContext<AppState | undefined>(undefined);
 
 export function AppStateProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
+  const [bootstrapError, setBootstrapError] = useState<AppError | null>(null);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [apartment, setApartment] = useState<Apartment | null>(null);
   const [myJoinRequest, setMyJoinRequest] = useState<MyJoinRequest | null>(null);
@@ -155,23 +158,30 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const userId = await getSession();
-        if (userId) {
-          const user = await findAuthUserById(userId);
-          if (user) {
-            setCurrentUser(user);
-            await loadForUser(user);
-          } else {
-            await clearSession();
-          }
+  async function bootstrap() {
+    setIsLoading(true);
+    setBootstrapError(null);
+    try {
+      const userId = await getSession();
+      if (userId) {
+        const user = await findAuthUserById(userId);
+        if (user) {
+          setCurrentUser(user);
+          await loadForUser(user);
+        } else {
+          await clearSession();
         }
-      } finally {
-        setIsLoading(false);
       }
-    })();
+    } catch (err) {
+      setBootstrapError(toAppError(err, "We couldn't load your account right now."));
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void bootstrap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function signup(name: string, username: string, password: string) {
@@ -190,6 +200,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   async function logout() {
     await clearSession();
+    setBootstrapError(null);
     setCurrentUser(null);
     setApartment(null);
     setMyJoinRequest(null);
@@ -201,7 +212,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }
 
   function requireUser(): AuthUser {
-    if (!currentUser) throw new AppError("You're not logged in.");
+    if (!currentUser) throw new AppError("You're not logged in.", { code: "UNAUTHORIZED" });
     return currentUser;
   }
 
@@ -233,7 +244,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }
 
   function requireApartment(): Apartment {
-    if (!apartment) throw new AppError("Join an apartment first.");
+    if (!apartment) throw new AppError("Join an apartment first.", { code: "VALIDATION" });
     return apartment;
   }
 
@@ -418,6 +429,8 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState>(
     () => ({
       isLoading,
+      bootstrapError,
+      retryBootstrap: bootstrap,
       currentUser,
       apartment,
       myJoinRequest,
@@ -448,6 +461,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       isLoading,
+      bootstrapError,
       currentUser,
       apartment,
       myJoinRequest,
