@@ -1,16 +1,12 @@
-// Real local auth + apartment membership state, backed by an on-device
-// SQLite database (see lib/db, lib/repositories) and a persisted session
-// (see lib/auth/session). This is the only place screens should reach for
-// that data or mutate it — repositories do the actual SQL.
-//
-// Cleaning/expenses/calendar stay mocked (see mocks/data.ts) — out of scope
-// for this context.
+// Auth + apartment/chores/expenses/calendar state, backed by the roomly-api
+// server (see server/, lib/api/client.ts, lib/repositories) and a persisted
+// session token (see lib/auth/session). This is the only place screens
+// should reach for that data or mutate it — repositories do the HTTP calls.
 
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import { AppError, toAppError } from "@/lib/errors";
-import { clearSession, getSession, setSession } from "@/lib/auth/session";
+import { clearSession, getSession } from "@/lib/auth/session";
 import { createApartment as createApartmentRepo, getApartmentForUser } from "@/lib/repositories/apartments";
 import {
   connectProvider as connectProviderRepo,
@@ -23,6 +19,18 @@ import {
   listEventsForApartment,
 } from "@/lib/repositories/calendarEvents";
 import {
+  createChore as createChoreRepo,
+  deleteChore as deleteChoreRepo,
+  listChoresForApartment,
+  reassignChores,
+  setChoreDone,
+} from "@/lib/repositories/chores";
+import {
+  createExpense as createExpenseRepo,
+  deleteExpense as deleteExpenseRepo,
+  listExpensesForApartment,
+} from "@/lib/repositories/expenses";
+import {
   cancelJoinRequest as cancelJoinRequestRepo,
   createJoinRequest,
   getMyPendingJoinRequest,
@@ -31,7 +39,7 @@ import {
 } from "@/lib/repositories/joinRequests";
 import {
   createUser,
-  findAuthUserById,
+  getCurrentUser,
   setCalendarPrivacy as setCalendarPrivacyRepo,
   verifyLogin,
 } from "@/lib/repositories/users";
@@ -72,6 +80,7 @@ interface AppState {
   requestToJoinApartment: (code: string) => Promise<void>;
   cancelMyJoinRequest: () => Promise<void>;
   respondToJoinRequest: (requestId: string, accept: boolean) => Promise<void>;
+  refreshApartmentData: () => Promise<void>;
 
   addCleaningTask: (input: {
     title: string;
@@ -125,29 +134,25 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
   // Loads everything that depends on who's logged in and whether they have
-  // an apartment yet — called after login/signup and on cold start.
+  // an apartment yet — called after login/signup, on cold start, and on
+  // manual refresh / join-request updates.
   async function loadForUser(user: AuthUser) {
     const apt = await getApartmentForUser(user.id);
     setApartment(apt);
     if (apt) {
       setMyJoinRequest(null);
-      setIncomingJoinRequests(
-        apt.ownerId === user.id ? await listJoinRequestsForApartment(apt.id) : []
-      );
-      setCalendarEvents(await listEventsForApartment(apt.id));
-      setCalendarConnections(await listConnectionsForUser(user.id));
-      try {
-        const storedTasks = await AsyncStorage.getItem(`@roomly_tasks_${apt.id}`);
-        setCleaningTasks(storedTasks ? JSON.parse(storedTasks) : []);
-      } catch {
-        setCleaningTasks([]);
-      }
-      try {
-        const storedExpenses = await AsyncStorage.getItem(`@roomly_expenses_${apt.id}`);
-        setExpenses(storedExpenses ? JSON.parse(storedExpenses) : []);
-      } catch {
-        setExpenses([]);
-      }
+      const [requests, events, connections, chores, aptExpenses] = await Promise.all([
+        apt.ownerId === user.id ? listJoinRequestsForApartment(apt.id) : Promise.resolve([]),
+        listEventsForApartment(apt.id),
+        listConnectionsForUser(user.id),
+        listChoresForApartment(apt.id),
+        listExpensesForApartment(apt.id),
+      ]);
+      setIncomingJoinRequests(requests);
+      setCalendarEvents(events);
+      setCalendarConnections(connections);
+      setCleaningTasks(chores);
+      setExpenses(aptExpenses);
     } else {
       setIncomingJoinRequests([]);
       setMyJoinRequest(await getMyPendingJoinRequest(user.id));
@@ -162,9 +167,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setIsLoading(true);
     setBootstrapError(null);
     try {
-      const userId = await getSession();
-      if (userId) {
-        const user = await findAuthUserById(userId);
+      const token = await getSession();
+      if (token) {
+        const user = await getCurrentUser();
         if (user) {
           setCurrentUser(user);
           await loadForUser(user);
@@ -185,15 +190,15 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function signup(name: string, username: string, password: string) {
+    // createUser stores the server-issued token itself (see
+    // lib/repositories/users.ts) — no local session bookkeeping here.
     const user = await createUser({ name, username, password });
-    await setSession(user.id);
     setCurrentUser(user);
     await loadForUser(user);
   }
 
   async function login(username: string, password: string) {
     const user = await verifyLogin(username, password);
-    await setSession(user.id);
     setCurrentUser(user);
     await loadForUser(user);
   }
@@ -239,7 +244,26 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   async function respondToJoinRequest(requestId: string, accept: boolean) {
     const user = requireUser();
-    await respondToJoinRequestRepo(requestId, user.id, accept);
+    try {
+      await respondToJoinRequestRepo(requestId, user.id, accept);
+    } catch (err) {
+      // If the request was already handled or cancelled elsewhere, best-effort
+      // refresh so stale rows disappear instead of lingering in the UI.
+      const normalized = toAppError(err);
+      if (normalized.code === "NOT_FOUND" || normalized.code === "CONFLICT") {
+        void loadForUser(user).catch(() => {});
+      }
+      throw err;
+    }
+
+    if (!accept) {
+      setIncomingJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
+    }
+    await loadForUser(user);
+  }
+
+  async function refreshApartmentData() {
+    const user = requireUser();
     await loadForUser(user);
   }
 
@@ -320,31 +344,32 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       input.frequency ??
       (days <= 1 ? "daily" : days <= 7 ? "weekly" : days <= 14 ? "biweekly" : "monthly");
 
-    const newTask: CleaningTask = {
-      id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      title: input.title.trim(),
+    const dueLabel = input.dueLabel || `Every ${days} ${days === 1 ? "day" : "days"}`;
+    const icon = input.icon || "sparkles-outline";
+    const isRecurring = input.isRecurring ?? true;
+
+    const newTask = await createChoreRepo({
+      apartmentId: apt.id,
+      title: input.title,
       assigneeId: input.assigneeId,
       frequency: freq,
       frequencyDays: days,
-      isRecurring: input.isRecurring ?? true,
+      isRecurring,
       rotationPool: input.rotationPool,
-      icon: input.icon || "sparkles-outline",
-      dueLabel: input.dueLabel || `Every ${days} ${days === 1 ? "day" : "days"}`,
-      done: false,
-    };
+      icon,
+      dueLabel,
+    });
 
-    const updated = [newTask, ...cleaningTasks];
-    setCleaningTasks(updated);
-    await AsyncStorage.setItem(`@roomly_tasks_${apt.id}`, JSON.stringify(updated));
+    setCleaningTasks((prev) => [newTask, ...prev]);
   }
 
   async function toggleCleaningTask(taskId: string) {
-    const apt = requireApartment();
-    const updated = cleaningTasks.map((t) =>
-      t.id === taskId ? { ...t, done: !t.done } : t
+    const task = cleaningTasks.find((t) => t.id === taskId);
+    if (!task) return;
+    await setChoreDone(taskId, !task.done);
+    setCleaningTasks((prev) =>
+      prev.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t))
     );
-    setCleaningTasks(updated);
-    await AsyncStorage.setItem(`@roomly_tasks_${apt.id}`, JSON.stringify(updated));
   }
 
   async function rotateCleaningTasks() {
@@ -369,15 +394,13 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       };
     });
 
+    await reassignChores(updated.map((t) => ({ id: t.id, assigneeId: t.assigneeId })));
     setCleaningTasks(updated);
-    await AsyncStorage.setItem(`@roomly_tasks_${apt.id}`, JSON.stringify(updated));
   }
 
   async function removeCleaningTask(taskId: string) {
-    const apt = requireApartment();
-    const updated = cleaningTasks.filter((t) => t.id !== taskId);
-    setCleaningTasks(updated);
-    await AsyncStorage.setItem(`@roomly_tasks_${apt.id}`, JSON.stringify(updated));
+    await deleteChoreRepo(taskId);
+    setCleaningTasks((prev) => prev.filter((t) => t.id !== taskId));
   }
 
   async function addExpense(input: {
@@ -402,28 +425,21 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       settled: r.id === input.paidById,
     }));
 
-    const todayStr = new Date().toISOString().split("T")[0];
-
-    const newExpense: Expense = {
-      id: `exp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      title: input.title.trim(),
+    const newExpense = await createExpenseRepo({
+      apartmentId: apt.id,
+      title: input.title,
       category: input.category,
-      amount: Math.round(input.amount * 100) / 100,
+      amount: input.amount,
       paidById: input.paidById,
-      date: todayStr,
       splits,
-    };
+    });
 
-    const updated = [newExpense, ...expenses];
-    setExpenses(updated);
-    await AsyncStorage.setItem(`@roomly_expenses_${apt.id}`, JSON.stringify(updated));
+    setExpenses((prev) => [newExpense, ...prev]);
   }
 
   async function removeExpense(expenseId: string) {
-    const apt = requireApartment();
-    const updated = expenses.filter((e) => e.id !== expenseId);
-    setExpenses(updated);
-    await AsyncStorage.setItem(`@roomly_expenses_${apt.id}`, JSON.stringify(updated));
+    await deleteExpenseRepo(expenseId);
+    setExpenses((prev) => prev.filter((e) => e.id !== expenseId));
   }
 
   const value = useMemo<AppState>(
@@ -446,6 +462,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       requestToJoinApartment,
       cancelMyJoinRequest,
       respondToJoinRequest,
+      refreshApartmentData,
       addCleaningTask,
       toggleCleaningTask,
       rotateCleaningTasks,

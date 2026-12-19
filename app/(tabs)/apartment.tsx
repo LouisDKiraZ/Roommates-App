@@ -1,6 +1,16 @@
-import { useState } from "react";
-import { Alert, Image, Pressable, ScrollView, Share, StyleSheet, View } from "react-native";
-import { router } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Share,
+  StyleSheet,
+  View,
+} from "react-native";
+import { router, useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 
@@ -9,28 +19,103 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Chip } from "@/components/ui/Chip";
+import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { Screen } from "@/components/ui/Screen";
 import { ScreenHeader } from "@/components/ui/ScreenHeader";
 import { useAppState } from "@/context/AppStateContext";
 import { useWallpaper, VIBRANT_PRESETS, DARK_PRESETS } from "@/context/WallpaperContext";
 import { toAppError } from "@/lib/errors";
+import {
+  formatRequestTimestamp,
+  getRequesterAvatarColor,
+  getRequesterInitials,
+} from "@/lib/joinRequests";
 import { Accent, FontSize, FontWeight, Radius, Spacing } from "@/constants/theme";
 import type { IncomingJoinRequest } from "@/types";
 
+type RespondingState = { id: string; action: "accept" | "reject" } | null;
+type FeedbackState = { type: "accepted" | "rejected"; message: string } | null;
+
 export default function ApartmentScreen() {
-  const { apartment, currentUser, logout, incomingJoinRequests, respondToJoinRequest } =
-    useAppState();
+  const {
+    apartment,
+    currentUser,
+    logout,
+    incomingJoinRequests,
+    respondToJoinRequest,
+    refreshApartmentData,
+  } = useAppState();
   const { wallpaper, setPreset, pickImageFromGallery, resetToDefault } = useWallpaper();
   const textMuted = useThemeColor({}, "textMuted");
   const border = useThemeColor({}, "border");
   const primary = useThemeColor({}, "primary");
+  const primaryMuted = useThemeColor({}, "primaryMuted");
   const cardBg = useThemeColor({}, "card");
+  const danger = useThemeColor({}, "danger");
+  const dangerMuted = useThemeColor({}, "dangerMuted");
 
-  const [respondingId, setRespondingId] = useState<string | null>(null);
+  const [responding, setResponding] = useState<RespondingState>(null);
+  const respondingRef = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showFeedback = useCallback((next: NonNullable<FeedbackState>) => {
+    if (feedbackTimerRef.current) {
+      clearTimeout(feedbackTimerRef.current);
+    }
+    setFeedback(next);
+    feedbackTimerRef.current = setTimeout(() => {
+      setFeedback(null);
+    }, 5000);
+  }, []);
+
+  const refreshRef = useRef(refreshApartmentData);
+  useEffect(() => {
+    refreshRef.current = refreshApartmentData;
+  }, [refreshApartmentData]);
+  const userId = currentUser?.id ?? null;
+  const apartmentId = apartment?.id ?? null;
+
+  // Silently check for new join requests / roommates whenever this tab gains focus
+  // so owners see new requests without push notifications.
+  useFocusEffect(
+    useCallback(() => {
+      if (!userId || !apartmentId || respondingRef.current) return;
+      void refreshRef.current().catch(() => {
+        // Keep silent on background focus refresh; manual refresh surfaces errors explicitly.
+      });
+    }, [apartmentId, userId])
+  );
 
   if (!apartment || !currentUser) return null;
 
   const isOwner = apartment.ownerId === currentUser.id;
+  const pendingCount = incomingJoinRequests.length;
+
+  async function handleRefresh() {
+    if (refreshing || respondingRef.current) return;
+    setRefreshing(true);
+    setRequestError(null);
+    try {
+      await refreshApartmentData();
+    } catch (err) {
+      setRequestError(
+        toAppError(err, "Couldn't refresh apartment requests. Please try again.").message
+      );
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function handleShareInvite() {
     if (!apartment) return;
@@ -65,22 +150,46 @@ export default function ApartmentScreen() {
   }
 
   async function handleRespond(request: IncomingJoinRequest, accept: boolean) {
-    setRespondingId(request.id);
+    if (respondingRef.current || !apartment) return;
+    respondingRef.current = true;
+    setResponding({ id: request.id, action: accept ? "accept" : "reject" });
+    setRequestError(null);
+
     try {
       await respondToJoinRequest(request.id, accept);
-    } catch (err) {
-      Alert.alert(
-        "Couldn't update that request",
-        toAppError(err, "Couldn't update that request.").message
+      showFeedback(
+        accept
+          ? {
+              type: "accepted",
+              message: `${request.requesterName} joined ${apartment.name}.`,
+            }
+          : {
+              type: "rejected",
+              message: `Declined ${request.requesterName}'s join request.`,
+            }
       );
+    } catch (err) {
+      const appErr = toAppError(err, "Couldn't update that join request.");
+      setRequestError(appErr.message);
+      Alert.alert("Couldn't update request", appErr.message);
     } finally {
-      setRespondingId(null);
+      respondingRef.current = false;
+      setResponding(null);
     }
   }
 
   return (
     <Screen edges={["top"]}>
-      <ScrollView contentContainerStyle={styles.scroll}>
+      <ScrollView
+        contentContainerStyle={styles.scroll}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefresh}
+            tintColor={primary}
+            colors={[primary]}
+          />
+        }>
         <ScreenHeader
           title="Apartment"
           subtitle={apartment.name}
@@ -110,45 +219,28 @@ export default function ApartmentScreen() {
           </Card>
         </View>
 
-        {isOwner && incomingJoinRequests.length > 0 && (
-          <View style={styles.section}>
-            <Text style={styles.sectionTitle}>Join requests</Text>
-            <Card style={styles.listCard}>
-              {incomingJoinRequests.map((request, i) => (
-                <View
-                  key={request.id}
-                  style={[
-                    styles.requestRow,
-                    i > 0 && { borderTopWidth: 1, borderTopColor: border },
-                  ]}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.resultName}>{request.requesterName}</Text>
-                    <Text style={{ color: textMuted, fontSize: FontSize.xs }}>
-                      @{request.requesterUsername}
-                    </Text>
-                  </View>
-                  <View style={styles.requestActions}>
-                    <Pressable
-                      onPress={() => handleRespond(request, false)}
-                      disabled={respondingId === request.id}
-                      style={styles.declineButton}>
-                      <Text style={{ color: textMuted, fontSize: FontSize.sm }}>Decline</Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => handleRespond(request, true)}
-                      disabled={respondingId === request.id}
-                      style={styles.acceptButton}>
-                      <Text style={styles.acceptButtonLabel}>Accept</Text>
-                    </Pressable>
-                  </View>
-                </View>
-              ))}
-            </Card>
-          </View>
-        )}
-
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Roommates ({apartment.roommates.length})</Text>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.sectionTitle, styles.sectionTitleInline]}>
+              Roommates ({apartment.roommates.length})
+            </Text>
+            {!isOwner && (
+              <Pressable
+                onPress={handleRefresh}
+                disabled={refreshing}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Refresh roommates"
+                style={[styles.iconButton, refreshing && styles.disabledControl]}>
+                {refreshing ? (
+                  <ActivityIndicator size="small" color={primary} />
+                ) : (
+                  <Ionicons name="refresh-outline" size={18} color={textMuted} />
+                )}
+              </Pressable>
+            )}
+          </View>
+
           <Card style={styles.listCard}>
             {apartment.roommates.map((roommate, i) => (
               <View
@@ -161,6 +253,197 @@ export default function ApartmentScreen() {
               </View>
             ))}
           </Card>
+
+          {isOwner && (
+            <Card
+              style={[
+                styles.pendingPanel,
+                pendingCount > 0 && { borderColor: `${primary}66` },
+              ]}>
+              <View style={[styles.pendingHeader, { borderBottomColor: border }]}>
+                <View style={styles.pendingHeaderLeft}>
+                  <Ionicons
+                    name="person-add-outline"
+                    size={18}
+                    color={pendingCount > 0 ? primary : textMuted}
+                  />
+                  <Text style={styles.pendingHeaderTitle}>
+                    Pending Requests ({pendingCount})
+                  </Text>
+                  {pendingCount > 0 && (
+                    <View style={[styles.countBadge, { backgroundColor: primary }]}>
+                      <Text style={styles.countBadgeText}>{pendingCount}</Text>
+                    </View>
+                  )}
+                </View>
+
+                <Pressable
+                  onPress={handleRefresh}
+                  disabled={refreshing || !!responding}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh pending join requests"
+                  style={[
+                    styles.refreshButton,
+                    { backgroundColor: primaryMuted },
+                    (refreshing || !!responding) && styles.disabledControl,
+                  ]}>
+                  {refreshing ? (
+                    <ActivityIndicator size="small" color={primary} />
+                  ) : (
+                    <Ionicons name="refresh-outline" size={16} color={primary} />
+                  )}
+                </Pressable>
+              </View>
+
+              {feedback && (
+                <View
+                  accessibilityRole="alert"
+                  style={[
+                    styles.feedbackBanner,
+                    {
+                      backgroundColor:
+                        feedback.type === "accepted" ? `${Accent.success}1F` : primaryMuted,
+                      borderColor:
+                        feedback.type === "accepted" ? `${Accent.success}66` : border,
+                    },
+                  ]}>
+                  <Ionicons
+                    name={
+                      feedback.type === "accepted"
+                        ? "checkmark-circle-outline"
+                        : "information-circle-outline"
+                    }
+                    size={18}
+                    color={feedback.type === "accepted" ? Accent.success : primary}
+                  />
+                  <Text
+                    style={[
+                      styles.feedbackText,
+                      { color: feedback.type === "accepted" ? Accent.success : textMuted },
+                    ]}>
+                    {feedback.message}
+                  </Text>
+                  <Pressable
+                    onPress={() => setFeedback(null)}
+                    hitSlop={8}
+                    accessibilityLabel="Dismiss notification">
+                    <Ionicons name="close" size={16} color={textMuted} />
+                  </Pressable>
+                </View>
+              )}
+
+              {requestError && (
+                <View style={styles.panelBannerWrap}>
+                  <ErrorBanner
+                    message={requestError}
+                    onRetry={handleRefresh}
+                    onDismiss={() => setRequestError(null)}
+                    style={{ marginBottom: 0 }}
+                  />
+                </View>
+              )}
+
+              {pendingCount === 0 ? (
+                <View style={styles.emptyRequests}>
+                  <Ionicons name="mail-open-outline" size={20} color={textMuted} />
+                  <View style={styles.emptyRequestsText}>
+                    <Text style={styles.emptyRequestsTitle}>No pending join requests</Text>
+                    <Text style={[styles.emptyRequestsHint, { color: textMuted }]}>
+                      Pull down or tap refresh to check for new requests.
+                    </Text>
+                  </View>
+                </View>
+              ) : (
+                incomingJoinRequests.map((request, i) => {
+                  const isRowBusy = responding?.id === request.id;
+                  const isAnyBusy = !!responding;
+                  const isAccepting = isRowBusy && responding?.action === "accept";
+                  const isRejecting = isRowBusy && responding?.action === "reject";
+                  const initials = getRequesterInitials(
+                    request.requesterName,
+                    request.requesterInitials
+                  );
+                  const avatarColor = getRequesterAvatarColor(
+                    request.requesterId,
+                    request.requesterAvatarColor
+                  );
+
+                  return (
+                    <View
+                      key={request.id}
+                      style={[
+                        styles.requestItem,
+                        i > 0 && { borderTopWidth: 1, borderTopColor: border },
+                      ]}>
+                      <View style={styles.requestInfoRow}>
+                        <Avatar initials={initials} color={avatarColor} size={40} />
+                        <View style={styles.requestMeta}>
+                          <Text style={styles.resultName} numberOfLines={1}>
+                            {request.requesterName}
+                          </Text>
+                          <Text
+                            style={[styles.requestUsername, { color: textMuted }]}
+                            numberOfLines={1}>
+                            @{request.requesterUsername}
+                          </Text>
+                          <View style={styles.requestTimeRow}>
+                            <Ionicons name="time-outline" size={12} color={textMuted} />
+                            <Text style={[styles.requestTime, { color: textMuted }]}>
+                              Requested {formatRequestTimestamp(request.createdAt)}
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      <View style={styles.requestActions}>
+                        <Pressable
+                          onPress={() => handleRespond(request, false)}
+                          disabled={isAnyBusy}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Reject ${request.requesterName}`}
+                          style={[
+                            styles.rejectButton,
+                            { backgroundColor: dangerMuted, borderColor: `${danger}55` },
+                            isAnyBusy && styles.disabledControl,
+                          ]}>
+                          {isRejecting ? (
+                            <ActivityIndicator size="small" color={danger} />
+                          ) : (
+                            <>
+                              <Ionicons name="close-outline" size={16} color={danger} />
+                              <Text style={[styles.rejectButtonLabel, { color: danger }]}>
+                                Reject
+                              </Text>
+                            </>
+                          )}
+                        </Pressable>
+
+                        <Pressable
+                          onPress={() => handleRespond(request, true)}
+                          disabled={isAnyBusy}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Accept ${request.requesterName}`}
+                          style={[
+                            styles.acceptButton,
+                            isAnyBusy && styles.disabledControl,
+                          ]}>
+                          {isAccepting ? (
+                            <ActivityIndicator size="small" color="#FFFFFF" />
+                          ) : (
+                            <>
+                              <Ionicons name="checkmark-outline" size={16} color="#FFFFFF" />
+                              <Text style={styles.acceptButtonLabel}>Accept</Text>
+                            </>
+                          )}
+                        </Pressable>
+                      </View>
+                    </View>
+                  );
+                })
+              )}
+            </Card>
+          )}
         </View>
 
         <View style={styles.section}>
@@ -332,6 +615,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.lg,
     marginTop: Spacing.md,
   },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: Spacing.sm,
+  },
   sectionTitle: {
     fontSize: FontSize.md,
     fontWeight: FontWeight.bold as any,
@@ -339,6 +628,16 @@ const styles = StyleSheet.create({
     textShadowColor: "rgba(0, 0, 0, 0.3)",
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 3,
+  },
+  sectionTitleInline: {
+    marginBottom: 0,
+  },
+  iconButton: {
+    padding: Spacing.xs,
+    borderRadius: Radius.pill,
+  },
+  disabledControl: {
+    opacity: 0.55,
   },
   row: {
     flexDirection: "row",
@@ -358,29 +657,147 @@ const styles = StyleSheet.create({
     padding: 0,
     overflow: "hidden",
   },
-  requestRow: {
+  pendingPanel: {
+    padding: 0,
+    overflow: "hidden",
+    marginTop: Spacing.md,
+  },
+  pendingHeader: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md,
+    borderBottomWidth: 1,
+  },
+  pendingHeaderLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    flex: 1,
+  },
+  pendingHeaderTitle: {
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.semibold as any,
+  },
+  countBadge: {
+    minWidth: 22,
+    height: 22,
+    borderRadius: Radius.pill,
+    paddingHorizontal: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  countBadgeText: {
+    color: "#FFFFFF",
+    fontSize: FontSize.xs,
+    fontWeight: FontWeight.bold as any,
+  },
+  refreshButton: {
+    width: 32,
+    height: 32,
+    borderRadius: Radius.pill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  feedbackBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    marginHorizontal: Spacing.lg,
+    marginTop: Spacing.md,
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+  },
+  feedbackText: {
+    flex: 1,
+    fontSize: FontSize.xs,
+    fontWeight: FontWeight.medium as any,
+  },
+  panelBannerWrap: {
+    paddingHorizontal: Spacing.lg,
+    paddingTop: Spacing.md,
+  },
+  emptyRequests: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.md,
+    paddingHorizontal: Spacing.lg,
+    paddingVertical: Spacing.md + 2,
+  },
+  emptyRequestsText: {
+    flex: 1,
+  },
+  emptyRequestsTitle: {
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.medium as any,
+  },
+  emptyRequestsHint: {
+    fontSize: FontSize.xs,
+    marginTop: 2,
+  },
+  requestItem: {
     padding: Spacing.lg,
     gap: Spacing.md,
+  },
+  requestInfoRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.md,
+  },
+  requestMeta: {
+    flex: 1,
+  },
+  resultName: {
+    fontSize: FontSize.md,
+    fontWeight: FontWeight.semibold as any,
+  },
+  requestUsername: {
+    fontSize: FontSize.xs,
+    marginTop: 1,
+  },
+  requestTimeRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 4,
+  },
+  requestTime: {
+    fontSize: FontSize.xs,
   },
   requestActions: {
     flexDirection: "row",
     gap: Spacing.sm,
   },
-  resultName: {
-    fontSize: FontSize.sm,
-    fontWeight: FontWeight.medium as any,
+  rejectButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm + 2,
+    borderRadius: Radius.md,
+    borderWidth: 1,
+    minHeight: 40,
   },
-  declineButton: {
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: Spacing.sm,
+  rejectButtonLabel: {
+    fontSize: FontSize.sm,
+    fontWeight: FontWeight.semibold as any,
   },
   acceptButton: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
     paddingHorizontal: Spacing.md,
-    paddingVertical: Spacing.sm,
-    borderRadius: 999,
+    paddingVertical: Spacing.sm + 2,
+    borderRadius: Radius.md,
     backgroundColor: Accent.success,
+    minHeight: 40,
   },
   acceptButtonLabel: {
     color: "#FFFFFF",

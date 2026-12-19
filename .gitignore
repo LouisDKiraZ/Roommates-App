@@ -31,7 +31,11 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
+
+# server runtime data (SQLite file lives here, never committed)
+server/data/
 
 # typescript
 *.tsbuildinfo

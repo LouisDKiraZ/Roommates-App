@@ -1,0 +1,13 @@
+services:
+  web:
+    build: { context: ., dockerfile: Dockerfile }
+    container_name: roomly-api
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    networks: [proxy]
+
+networks:
+  proxy:
+    external: true
