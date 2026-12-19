@@ -119,5 +119,7 @@ export interface IncomingJoinRequest {
   requesterId: string;
   requesterName: string;
   requesterUsername: string;
+  requesterInitials?: string;
+  requesterAvatarColor?: string;
   createdAt: string;
 }

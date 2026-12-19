@@ -135,23 +135,29 @@ apartmentsRouter.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const apt = getApartmentRowById(req.params.id);
-    if (!apt || apt.owner_id !== req.userId) {
+    if (!apt) {
+      throw new NotFoundError("Apartment not found.");
+    }
+    if (apt.owner_id !== req.userId) {
       throw new AppError("Only the apartment owner can view join requests.", 403);
     }
     const rows = db
       .prepare(
         `SELECT jr.id, u.id AS requester_id, u.name AS requester_name,
-                u.username AS requester_username, jr.created_at
+                u.username AS requester_username, u.initials AS requester_initials,
+                u.avatar_color AS requester_avatar_color, jr.created_at
          FROM join_requests jr
          JOIN users u ON u.id = jr.user_id
          WHERE jr.apartment_id = ? AND jr.status = 'pending'
          ORDER BY jr.created_at DESC`
       )
-      .all(req.params.id) as {
+      .all(req.params.id) as unknown as {
       id: string;
       requester_id: string;
       requester_name: string;
       requester_username: string;
+      requester_initials: string;
+      requester_avatar_color: string;
       created_at: string;
     }[];
     res.json(
@@ -160,6 +166,8 @@ apartmentsRouter.get(
         requesterId: r.requester_id,
         requesterName: r.requester_name,
         requesterUsername: r.requester_username,
+        requesterInitials: r.requester_initials,
+        requesterAvatarColor: r.requester_avatar_color,
         createdAt: r.created_at,
       }))
     );

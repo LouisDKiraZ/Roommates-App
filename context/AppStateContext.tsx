@@ -80,6 +80,7 @@ interface AppState {
   requestToJoinApartment: (code: string) => Promise<void>;
   cancelMyJoinRequest: () => Promise<void>;
   respondToJoinRequest: (requestId: string, accept: boolean) => Promise<void>;
+  refreshApartmentData: () => Promise<void>;
 
   addCleaningTask: (input: {
     title: string;
@@ -133,19 +134,25 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const [expenses, setExpenses] = useState<Expense[]>([]);
 
   // Loads everything that depends on who's logged in and whether they have
-  // an apartment yet — called after login/signup and on cold start.
+  // an apartment yet — called after login/signup, on cold start, and on
+  // manual refresh / join-request updates.
   async function loadForUser(user: AuthUser) {
     const apt = await getApartmentForUser(user.id);
     setApartment(apt);
     if (apt) {
       setMyJoinRequest(null);
-      setIncomingJoinRequests(
-        apt.ownerId === user.id ? await listJoinRequestsForApartment(apt.id) : []
-      );
-      setCalendarEvents(await listEventsForApartment(apt.id));
-      setCalendarConnections(await listConnectionsForUser(user.id));
-      setCleaningTasks(await listChoresForApartment(apt.id));
-      setExpenses(await listExpensesForApartment(apt.id));
+      const [requests, events, connections, chores, aptExpenses] = await Promise.all([
+        apt.ownerId === user.id ? listJoinRequestsForApartment(apt.id) : Promise.resolve([]),
+        listEventsForApartment(apt.id),
+        listConnectionsForUser(user.id),
+        listChoresForApartment(apt.id),
+        listExpensesForApartment(apt.id),
+      ]);
+      setIncomingJoinRequests(requests);
+      setCalendarEvents(events);
+      setCalendarConnections(connections);
+      setCleaningTasks(chores);
+      setExpenses(aptExpenses);
     } else {
       setIncomingJoinRequests([]);
       setMyJoinRequest(await getMyPendingJoinRequest(user.id));
@@ -237,7 +244,26 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   async function respondToJoinRequest(requestId: string, accept: boolean) {
     const user = requireUser();
-    await respondToJoinRequestRepo(requestId, user.id, accept);
+    try {
+      await respondToJoinRequestRepo(requestId, user.id, accept);
+    } catch (err) {
+      // If the request was already handled or cancelled elsewhere, best-effort
+      // refresh so stale rows disappear instead of lingering in the UI.
+      const normalized = toAppError(err);
+      if (normalized.code === "NOT_FOUND" || normalized.code === "CONFLICT") {
+        void loadForUser(user).catch(() => {});
+      }
+      throw err;
+    }
+
+    if (!accept) {
+      setIncomingJoinRequests((prev) => prev.filter((r) => r.id !== requestId));
+    }
+    await loadForUser(user);
+  }
+
+  async function refreshApartmentData() {
+    const user = requireUser();
     await loadForUser(user);
   }
 
@@ -436,6 +462,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       requestToJoinApartment,
       cancelMyJoinRequest,
       respondToJoinRequest,
+      refreshApartmentData,
       addCleaningTask,
       toggleCleaningTask,
       rotateCleaningTasks,

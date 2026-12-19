@@ -1,8 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 
-import { db } from "../db";
-import { AppError, asyncHandler } from "../errors";
+import { db, withTransaction } from "../db";
+import { AppError, asyncHandler, ForbiddenError, NotFoundError } from "../errors";
 import { requireAuth } from "../middleware/auth";
 import { getApartmentRowById } from "./apartments";
 import { isUserInAnyApartment, nowIso, uuid } from "../shared";
@@ -93,9 +93,12 @@ joinRequestsRouter.delete(
       | JoinRequestRow
       | undefined;
     if (!row || row.user_id !== req.userId) {
-      throw new AppError("That request is no longer available.");
+      throw new NotFoundError("That request is no longer available.");
     }
-    db.prepare("DELETE FROM join_requests WHERE id = ?").run(req.params.id);
+    if (row.status !== "pending") {
+      throw new AppError("This join request has already been handled.", 409);
+    }
+    db.prepare("DELETE FROM join_requests WHERE id = ? AND status = 'pending'").run(req.params.id);
     res.status(204).end();
   })
 );
@@ -106,45 +109,66 @@ joinRequestsRouter.post(
   asyncHandler(async (req, res) => {
     const { accept } = respondSchema.parse(req.body);
     const ownerId = req.userId!;
-
-    const request = db.prepare("SELECT * FROM join_requests WHERE id = ?").get(req.params.id) as
-      | JoinRequestRow
-      | undefined;
-    if (!request || request.status !== "pending") {
-      throw new AppError("That request is no longer available.");
-    }
-
-    const apartment = getApartmentRowById(request.apartment_id);
-    if (!apartment || apartment.owner_id !== ownerId) {
-      throw new AppError("Only the apartment owner can respond to requests.", 403);
-    }
-
+    const requestId = req.params.id;
     const now = nowIso();
 
-    if (!accept) {
-      db.prepare("UPDATE join_requests SET status = 'declined', responded_at = ? WHERE id = ?").run(
-        now,
-        req.params.id
-      );
-      res.status(204).end();
-      return;
+    let alreadyInAnotherApartment = false;
+
+    withTransaction(() => {
+      const request = db.prepare("SELECT * FROM join_requests WHERE id = ?").get(requestId) as
+        | JoinRequestRow
+        | undefined;
+      if (!request) {
+        throw new NotFoundError("That join request could not be found.");
+      }
+
+      const apartment = getApartmentRowById(request.apartment_id);
+      if (!apartment || apartment.owner_id !== ownerId) {
+        throw new ForbiddenError("Only the apartment owner can respond to requests.");
+      }
+
+      if (request.status !== "pending") {
+        throw new AppError("This join request has already been handled.", 409);
+      }
+
+      if (!accept) {
+        const result = db
+          .prepare(
+            "UPDATE join_requests SET status = 'declined', responded_at = ? WHERE id = ? AND status = 'pending'"
+          )
+          .run(now, requestId);
+        if (result.changes === 0) {
+          throw new AppError("This join request has already been handled.", 409);
+        }
+        return;
+      }
+
+      if (isUserInAnyApartment(request.user_id)) {
+        db.prepare(
+          "UPDATE join_requests SET status = 'declined', responded_at = ? WHERE id = ? AND status = 'pending'"
+        ).run(now, requestId);
+        alreadyInAnotherApartment = true;
+        return;
+      }
+
+      const result = db
+        .prepare(
+          "UPDATE join_requests SET status = 'accepted', responded_at = ? WHERE id = ? AND status = 'pending'"
+        )
+        .run(now, requestId);
+      if (result.changes === 0) {
+        throw new AppError("This join request has already been handled.", 409);
+      }
+
+      db.prepare(
+        "INSERT INTO apartment_members (apartment_id, user_id, joined_at) VALUES (?, ?, ?)"
+      ).run(request.apartment_id, request.user_id, now);
+    });
+
+    if (alreadyInAnotherApartment) {
+      throw new AppError("That person already joined another apartment.", 409);
     }
 
-    if (isUserInAnyApartment(request.user_id)) {
-      db.prepare("UPDATE join_requests SET status = 'declined', responded_at = ? WHERE id = ?").run(
-        now,
-        req.params.id
-      );
-      throw new AppError("That person already joined another apartment.");
-    }
-
-    db.prepare(
-      "INSERT INTO apartment_members (apartment_id, user_id, joined_at) VALUES (?, ?, ?)"
-    ).run(request.apartment_id, request.user_id, now);
-    db.prepare("UPDATE join_requests SET status = 'accepted', responded_at = ? WHERE id = ?").run(
-      now,
-      req.params.id
-    );
     res.status(204).end();
   })
 );

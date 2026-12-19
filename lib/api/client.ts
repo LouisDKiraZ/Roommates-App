@@ -1,20 +1,22 @@
 // Thin fetch wrapper used by every lib/repositories/*.ts file — centralizes
-// the server base URL, attaches the stored bearer token, and turns a
-// non-2xx response into a plain Error carrying `.status`, which
-// lib/errors.ts's `toAppError` already knows how to turn into the right
-// AppErrorCode (UNAUTHORIZED, SERVER_ERROR, ...) — same contract every
-// screen already uses for its other error handling.
+// the server base URL, attaches the stored bearer token, and turns failed
+// requests into structured AppError instances so screens get both accurate
+// error codes/retryability and user-safe server error messages.
 
 import { clearSession, getSession } from "@/lib/auth/session";
+import { AppError, DEFAULT_ERROR_MESSAGES, type AppErrorCode } from "@/lib/errors";
 
 const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? "http://localhost:3001";
 
-class HttpError extends Error {
-  status?: number;
-  constructor(message: string, status?: number) {
-    super(message);
-    this.status = status;
-  }
+function codeFromStatus(status: number): AppErrorCode {
+  if (status === 401) return "UNAUTHORIZED";
+  if (status === 403) return "FORBIDDEN";
+  if (status === 404) return "NOT_FOUND";
+  if (status === 408) return "TIMEOUT";
+  if (status === 409) return "CONFLICT";
+  if (status === 400 || status === 422) return "VALIDATION";
+  if (status === 429 || status >= 500) return "SERVER_ERROR";
+  return "UNKNOWN";
 }
 
 async function request<T>(
@@ -34,15 +36,19 @@ async function request<T>(
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-  } catch {
-    // Matches lib/errors.ts's NETWORK_PATTERN so toAppError codes this as
-    // NETWORK_OFFLINE (retryable) rather than a generic/unretryable error.
-    throw new HttpError("Network request failed — check your connection and try again.");
+  } catch (err) {
+    throw new AppError(DEFAULT_ERROR_MESSAGES.NETWORK_OFFLINE, {
+      code: "NETWORK_OFFLINE",
+      cause: err,
+    });
   }
 
   if (res.status === 401) {
     await clearSession();
-    throw new HttpError("Your session expired. Log in again.", 401);
+    throw new AppError("Your session expired. Log in again.", {
+      code: "UNAUTHORIZED",
+      status: 401,
+    });
   }
 
   if (res.status === 204) {
@@ -52,7 +58,12 @@ async function request<T>(
   const data = await res.json().catch(() => null);
 
   if (!res.ok) {
-    throw new HttpError((data && data.error) || "Something went wrong. Try again.", res.status);
+    const code = codeFromStatus(res.status);
+    const serverMessage =
+      res.status < 500 && data && typeof data.error === "string" && data.error.trim()
+        ? data.error.trim()
+        : DEFAULT_ERROR_MESSAGES[code];
+    throw new AppError(serverMessage, { code, status: res.status });
   }
 
   return data as T;
